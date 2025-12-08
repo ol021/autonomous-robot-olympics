@@ -3,10 +3,13 @@ from drive_control import DriveControl
 from ultrasonic import Ultrasound
 from machine import Pin
 import time
+import math
 import neopixel
 
-# ---------------- Setup ----------------
-pins = [0, 1, 2, 3, 4, 5]
+# ============================
+#       SETUP
+# ============================
+pins = [0,1,2,3,4,5]
 positions = [-20, -12, -4, 4, 12, 20]
 lr = LineReader(pins=pins, positions=positions)
 m = DriveControl()
@@ -17,214 +20,251 @@ ultra = Ultrasound(trigger, echo)
 
 np = neopixel.NeoPixel(Pin(18), 8)
 
-# ---------------- PID Parameters ----------------
+# ============================
+# PD Control
+# ============================
 Kp = -0.32
 Kd = -0.006
 last_offset = 0.0
-last_time_us = time.ticks_us() - 10000
+last_time_us = time.ticks_us()
 
-# ---------------- Settings ----------------
-velocity_forward = 20
-stop_distance = 10  # cm from object to stop
-backup_time = 1.0  # seconds to back up
-turn_180_time = 2.3  # Time for 180° turn
+# ============================
+# TIMING ARRAYS
+# ============================
+# Time driving forward to each station
+CENTER_TIMES = [
+    5000,   # Station 1
+    5000,   # Station 2
+    7000,   # Station 3
+    6500    # Station 4
+]
 
-# Station navigation angles (from center):
-# 1: Forward-left (-30°), 2: Left (-90°), 3: Behind-left (-135°), 4: Right (90°)
-station_angles = [-30, -90, -135, 90]
-station_drive_times = [2.0, 1.5, 2.0, 1.5]  # seconds to drive to each station
+# Time driving back from each station
+RETURN_TIMES = [
+    4999,   # Return from Station 1
+    5200,   # Return from Station 2
+    6000,   # Return from Station 3
+    5800    # Return from Station 4
+]
 
-# ---------------- States ----------------
-state = "GO_TO_STATION"
+# ============================
+# TURNING TABLE (based on map)
+# ============================
+# After returning to center, turn to face next station
+# (station_count AFTER increment)
+# Station 1 done → turn to Station 2 → LEFT 90°
+# Station 2 done → turn to Station 3 → LEFT 180°
+# Station 3 done → turn to Station 4 → RIGHT 90°
+TURN_DIRECTIONS = [
+    ("left", 90),    # After Station 1  ➜ face west (Station 2)
+    ("left", 180),   # After Station 2  ➜ face south (Station 3)
+    ("right", 90)    # After Station 3  ➜ face east (Station 4)
+]
+
+# Turn speeds (tune only if needed)
+TURN_SPEED = math.radians(180)  # angular velocity
+TURN_TIME_PER_DEG = 8           # ms per degree
+
+# ============================
+# STATE MACHINE VARIABLES
+# ============================
+station_count = 0
+TOTAL_STATIONS = 4
+
+phase = "GOING"     # GOING / RETURNING
+state = "CENTER"
 state_entry_time = time.ticks_ms()
 
-# ---------------- Station Tracking ----------------
-current_station = 1  # Start with station 1
-total_stations = 4
-at_center = True  # Start at center
-
-# For detecting intersection (center)
-intersection_count = 0
-last_line_detection = time.ticks_ms()
-
+# ============================
+#       MAIN LOOP
+# ============================
 while True:
-    now_us = time.ticks_us()
-    dt_us = time.ticks_diff(now_us, last_time_us)
-    dt = max(dt_us / 1_000_000, 0.001)
-    last_time_us = now_us
 
-    distance = ultra.measure()
+    # Timing update
+    current_us = time.ticks_us()
+    dt_s = time.ticks_diff(current_us, last_time_us) / 1_000_000
+    last_time_us = current_us
+
     lr.update()
 
-    # ================= GO_TO_STATION STATE =================
-    if state == "GO_TO_STATION":
-        # Follow line to the station
+    # =========================================================
+    #                        CENTER
+    # =========================================================
+    if state == "CENTER":
+
+        # ==========================
+        # SPECIAL LOGIC: STATION 2
+        # ==========================
+        if station_count == 1:   # second station
+            m.stop()
+
+            # 1) Straight
+            m.drive(20, 0)
+            time.sleep_ms(1997)
+            m.stop()
+
+            # 2) Turn to branch
+            m.drive(0, math.radians(200))
+            time.sleep_ms(500)
+            m.stop()
+
+            # 3) Forward into station 2
+            m.drive(20, 0)
+            time.sleep_ms(1600)
+
+            m.stop()
+            state = "PAUSE"
+            state_entry_time = time.ticks_ms()
+            continue
+
+        # Normal PD line-following
         error = lr.offset
-        derivative = (error - last_offset) / dt
+        velocity = 13 if abs(error) > 5 else 17
+
+        derivative = (error - last_offset) / dt_s if dt_s > 0 else 0
         last_offset = error
 
-        ang = Kp * error + Kd * derivative
-        m.drive(velocity_forward, ang)
+        angular_velocity = Kp * error + Kd * derivative
+        m.drive(velocity, angular_velocity)
 
-        # Detect object (station)
-        if distance != -1 and distance < stop_distance:
+        # Stop for station arrival
+        if time.ticks_diff(time.ticks_ms(), state_entry_time) > CENTER_TIMES[station_count]:
             m.stop()
-            state = "AT_STATION"
+            state = "PAUSE"
             state_entry_time = time.ticks_ms()
-            print(f"Arrived at Station {current_station}")
 
-    # ================= AT_STATION STATE =================
-    elif state == "AT_STATION":
+    # =========================================================
+    #                        PAUSE
+    # =========================================================
+    elif state == "PAUSE":
         m.stop()
-        
-        # Flash station-specific color
-        colors = [(255,0,0), (0,255,0), (0,0,255), (255,255,0)]
-        color = colors[current_station-1]
-        
-        for _ in range(3):
-            np[0] = color
-            np[1] = color
-            np.write()
-            time.sleep(0.5)
-            np[0] = (0,0,0)
-            np[1] = (0,0,0)
-            np.write()
-            time.sleep(0.2)
-        
-        print(f"Station {current_station} done.")
-        
-        # Check if all stations visited
-        if current_station >= total_stations:
-            state = "DONE"
+
+        np[0] = (0,255,0); np[1] = (0,255,0); np.write()
+        time.sleep(0.5)
+
+        np[0]=(255,0,0); np[1]=(255,0,0); np.write()
+        time.sleep(0.3)
+        np.fill((0,0,0)); np.write()
+        time.sleep(0.3)
+
+        if time.ticks_diff(time.ticks_ms(), state_entry_time) > 1500:
+            state = "TURN180"
+            state_entry_time = time.ticks_ms()
+
+    # =========================================================
+    #                       TURN 180° (returning)
+    # =========================================================
+    elif state == "TURN180":
+
+        # You can tune each station's 180 turn as before
+        if station_count == 0:
+            m.drive(0, -math.radians(360))
+        elif station_count == 1:
+            m.drive(0, -math.radians(350))
         else:
-            state = "RETURN_TO_CENTER"
-            state_entry_time = time.ticks_ms()
+            m.drive(0, -math.radians(360))
 
-    # ================= RETURN_TO_CENTER STATE =================
-    elif state == "RETURN_TO_CENTER":
-        # 1. Backup from object
-        m.drive(-15, 0)
-        if time.ticks_diff(time.ticks_ms(), state_entry_time) > backup_time * 1000:
+        if time.ticks_diff(time.ticks_ms(), state_entry_time) > 1800:
             m.stop()
-            time.sleep(0.3)
-            
-            # 2. Turn 180° to face back toward center
-            state = "TURN_TO_CENTER"
+            station_count += 1       # <-- NOW we increment
+            phase = "RETURNING"
+            state = "REFOLLOW"
             state_entry_time = time.ticks_ms()
-            print("Backed up, turning to center...")
 
-    # ================= TURN_TO_CENTER STATE =================
-    elif state == "TURN_TO_CENTER":
-        # Turn 180° to face center
-        m.drive(0, 40)
-        
-        if time.ticks_diff(time.ticks_ms(), state_entry_time) > turn_180_time * 1000:
+    # =========================================================
+    #                       REFOLLOW (return trip)
+    # =========================================================
+    elif state == "REFOLLOW":
+
+        # SPECIAL LOGIC: RETURNING FROM STATION 2
+        if station_count == 2:
             m.stop()
-            
-            # Now follow line back to center
-            state = "FOLLOW_TO_CENTER"
-            state_entry_time = time.ticks_ms()
-            last_offset = 0
-            print("Turned, following line to center...")
 
-    # ================= FOLLOW_TO_CENTER STATE =================
-    elif state == "FOLLOW_TO_CENTER":
-        # Follow line until we reach center (intersection)
+            # Straight out of station 2
+            m.drive(20,0)
+            time.sleep_ms(1400)
+            m.stop()
+
+            # Turn back to main line
+            m.drive(0, math.radians(200))
+            time.sleep_ms(500)
+            m.stop()
+
+            # Forward to center line
+            m.drive(20,0)
+            time.sleep_ms(1997)
+            m.stop()
+
+            state = "PAUSE2"
+            state_entry_time = time.ticks_ms()
+            continue
+
+        # Normal PD line following
         error = lr.offset
-        derivative = (error - last_offset) / dt
+        velocity1 = 13 if abs(error) > 5 else 17
+
+        derivative = (error - last_offset) / dt_s if dt_s > 0 else 0
         last_offset = error
+        angular_velocity = Kp * error + Kd * derivative
 
-        ang = Kp * error + Kd * derivative
-        m.drive(velocity_forward, ang)
-        
-        # Detect intersection (center)
-        # When most sensors see line = intersection
-        raw_values = lr.read_raw()
-        if raw_values:
-            line_count = sum(1 for v in raw_values if v > 500)
-            if line_count >= 4:  # At least 4 sensors see line
-                m.stop()
-                state = "AT_CENTER"
-                state_entry_time = time.ticks_ms()
-                print("Reached center!")
+        m.drive(velocity1, angular_velocity)
 
-    # ================= AT_CENTER STATE =================
-    elif state == "AT_CENTER":
-        m.stop()
-        
-        # Flash center indicator (white)
-        np[0] = (255, 255, 255)
-        np[1] = (255, 255, 255)
-        np.write()
-        time.sleep(1)
-        np[0] = (0, 0, 0)
-        np[1] = (0, 0, 0)
-        np.write()
-        
-        # Move to next station
-        current_station += 1
-        
-        # Turn to face next station
-        state = "TURN_TO_NEXT_STATION"
-        state_entry_time = time.ticks_ms()
-        print(f"Turning toward Station {current_station}...")
-
-    # ================= TURN_TO_NEXT_STATION STATE =================
-    elif state == "TURN_TO_NEXT_STATION":
-        # Get angle for next station
-        angle = station_angles[current_station-1]
-        
-        # Convert angle to turn direction
-        # Positive = right, Negative = left
-        turn_direction = 40 if angle > 0 else -40
-        
-        m.drive(0, turn_direction)
-        
-        # Turn duration based on angle (90° = 1 sec, 180° = 2 sec, etc.)
-        turn_time = abs(angle) / 90.0  # 90° per second
-        
-        if time.ticks_diff(time.ticks_ms(), state_entry_time) > turn_time * 1000:
+        # Check if we finished return trip
+        if time.ticks_diff(time.ticks_ms(), state_entry_time) > RETURN_TIMES[station_count - 1]:
             m.stop()
-            
-            # Drive forward to the station
-            state = "DRIVE_TO_STATION"
+            state = "PAUSE2"
             state_entry_time = time.ticks_ms()
-            drive_time = station_drive_times[current_station-1]
-            print(f"Driving to Station {current_station} for {drive_time} seconds...")
 
-    # ================= DRIVE_TO_STATION STATE =================
-    elif state == "DRIVE_TO_STATION":
-        # Drive straight toward station
-        m.drive(15, 0)  # Slow speed
-        
-        drive_time = station_drive_times[current_station-1]
-        if time.ticks_diff(time.ticks_ms(), state_entry_time) > drive_time * 1000:
+    # =========================================================
+    #                   PAUSE2 (back at center)
+    # =========================================================
+    elif state == "PAUSE2":
+        m.stop()
+
+        np[0]=(0,255,0); np[1]=(0,255,0); np.write()
+        time.sleep(0.5)
+
+        np.fill((255,0,0)); np.write()
+        time.sleep(0.3)
+        np.fill((0,0,0)); np.write()
+        time.sleep(0.3)
+
+        if time.ticks_diff(time.ticks_ms(), state_entry_time) > 1500:
+
+            # If all stations done → STOP
+            if station_count >= TOTAL_STATIONS:
+                state = "STOP"
+            else:
+                # Go to navigation turn to face next station
+                state = "TURN_NAV"
+
+            state_entry_time = time.ticks_ms()
+
+    # =========================================================
+    #           TURN_NAV (navigate to next station)
+    # =========================================================
+    elif state == "TURN_NAV":
+
+        # Choose correct turn based on completed stations
+        direction, angle_deg = TURN_DIRECTIONS[station_count - 1]
+        duration_ms = angle_deg * TURN_TIME_PER_DEG
+
+        if direction == "left":
+            m.drive(0, TURN_SPEED)
+        else:
+            m.drive(0, -TURN_SPEED)
+
+        if time.ticks_diff(time.ticks_ms(), state_entry_time) >= duration_ms:
             m.stop()
-            
-            # Now follow line to station (if needed) or go straight to detection
-            state = "GO_TO_STATION"
+            phase = "GOING"
+            state = "CENTER"
             state_entry_time = time.ticks_ms()
-            print(f"Near Station {current_station}, looking for object...")
 
-    # ================= DONE STATE =================
-    elif state == "DONE":
+    # =========================================================
+    #                        STOP
+    # =========================================================
+    elif state == "STOP":
         m.stop()
-        # Celebration pattern
-        for _ in range(5):
-            for i in range(8):
-                np[i] = (0, 255, 0)
-            np.write()
-            time.sleep(0.3)
-            for i in range(8):
-                np[i] = (0, 0, 0)
-            np.write()
-            time.sleep(0.3)
-        print("ALL STATIONS VISITED! MISSION COMPLETE!")
+        np.fill((255,0,0)); np.write()
         while True:
-            time.sleep(1)
-
-    else:
-        m.stop()
-        print("Unknown state!")
-        while True:
-            time.sleep(0.1)
+            m.stop()
