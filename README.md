@@ -1,6 +1,6 @@
 # Robot Olympics Project – ECEG 341
 
-**Team Members:** Odilon Ligan & Hasiba Hasin Royesh  
+**Team Members:** Hasiba Hasin Royesh & Odilon Ligan 
 **Course:** ECEG 341: Robot Olympics  
 
 ---
@@ -171,6 +171,6 @@ Key takeaways:
 - Performance varied across events due to environmental sensitivity and algorithmic limitations.  
 - Hands-on problem-solving, testing, and iteration are critical for real-world robotics.  
 
-Despite competition setbacks, the project reinforced skills in sensor integration, control algorithms, and system-level problem-solving.
+Despite competition setbacks, the project reinforced skills in sensor integration, control algorithms, and system-level problem-solving. Most importantly, it demonstrated how meaningful hands-on engineering work can be when paired with teamwork, persistence and creativity. 
 
 ---
