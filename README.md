@@ -6,7 +6,7 @@
 ---
 
 ## Robot Photo
-![Robot Photo](RobotPhoto.jpg) 
+![Robot Photo](RobotPhoto.HEIC) 
 
 ---
 
