@@ -102,5 +102,3 @@ try:
 finally:
     m.stop()
     print("Race complete.")
-
-

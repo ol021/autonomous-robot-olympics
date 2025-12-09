@@ -33,9 +33,9 @@ last_time_us = time.ticks_us()
 # ============================
 # Time driving forward to each station
 CENTER_TIMES = [
-    5000,   # Station 1
+    5600,   # Station 1
     5000,   # Station 2
-    7000,   # Station 3
+    6800,   # Station 3
     6500    # Station 4
 ]
 
@@ -43,27 +43,9 @@ CENTER_TIMES = [
 RETURN_TIMES = [
     4999,   # Return from Station 1
     5200,   # Return from Station 2
-    6000,   # Return from Station 3
+    6500,   # Return from Station 3
     5800    # Return from Station 4
 ]
-
-# ============================
-# TURNING TABLE (based on map)
-# ============================
-# After returning to center, turn to face next station
-# (station_count AFTER increment)
-# Station 1 done → turn to Station 2 → LEFT 90°
-# Station 2 done → turn to Station 3 → LEFT 180°
-# Station 3 done → turn to Station 4 → RIGHT 90°
-TURN_DIRECTIONS = [
-    ("left", 90),    # After Station 1  ➜ face west (Station 2)
-    ("left", 180),   # After Station 2  ➜ face south (Station 3)
-    ("right", 90)    # After Station 3  ➜ face east (Station 4)
-]
-
-# Turn speeds (tune only if needed)
-TURN_SPEED = math.radians(180)  # angular velocity
-TURN_TIME_PER_DEG = 8           # ms per degree
 
 # ============================
 # STATE MACHINE VARIABLES
@@ -71,7 +53,7 @@ TURN_TIME_PER_DEG = 8           # ms per degree
 station_count = 0
 TOTAL_STATIONS = 4
 
-phase = "GOING"     # GOING / RETURNING
+phase = "GOING"     # GOING or RETURNING
 state = "CENTER"
 state_entry_time = time.ticks_ms()
 
@@ -87,39 +69,51 @@ while True:
 
     lr.update()
 
+
     # =========================================================
     #                        CENTER
     # =========================================================
     if state == "CENTER":
 
         # ==========================
-        # SPECIAL LOGIC: STATION 2
+        # HARD-CODED PATH FOR STATION 2
         # ==========================
         if station_count == 1:   # second station
             m.stop()
 
-            # 1) Straight
-            m.drive(20, 0)
-            time.sleep_ms(1997)
+            # -----------------------------------------
+            # 1) Go straight for X ms
+            # -----------------------------------------
+            m.drive(19, 0)
+            time.sleep_ms(2100)    # <-- adjust S2_STRAIGHT
             m.stop()
 
-            # 2) Turn to branch
-            m.drive(0, math.radians(200))
-            time.sleep_ms(500)
+            # -----------------------------------------
+            # 2) Turn left/right for Y ms
+            # -----------------------------------------
+            m.drive(0, math.radians(200))       # <-- turn left (adjust if needed)
+            time.sleep_ms(500)     # <-- adjust S2_TURN
             m.stop()
 
-            # 3) Forward into station 2
+            # -----------------------------------------
+            # 3) Go forward into station 2
+            # -----------------------------------------
             m.drive(20, 0)
-            time.sleep_ms(1600)
+            time.sleep_ms(1200)    # <-- adjust S2_FORWARD
 
+            # We have REACHED the station → go to PAUSE
             m.stop()
             state = "PAUSE"
             state_entry_time = time.ticks_ms()
-            continue
+            continue   # IMPORTANT: skip the PD logic below
 
-        # Normal PD line-following
         error = lr.offset
-        velocity = 13 if abs(error) > 5 else 17
+        if abs(error) > 8.0:
+            velocity = 10
+        elif abs(error) > 4.0:
+            velocity = 12
+        else:
+            velocity = 15
 
         derivative = (error - last_offset) / dt_s if dt_s > 0 else 0
         last_offset = error
@@ -127,22 +121,30 @@ while True:
         angular_velocity = Kp * error + Kd * derivative
         m.drive(velocity, angular_velocity)
 
-        # Stop for station arrival
+        # Use station-specific time
         if time.ticks_diff(time.ticks_ms(), state_entry_time) > CENTER_TIMES[station_count]:
             m.stop()
             state = "PAUSE"
             state_entry_time = time.ticks_ms()
 
+
     # =========================================================
     #                        PAUSE
+    #           (Arrived at the station)
     # =========================================================
     elif state == "PAUSE":
         m.stop()
 
-        np[0] = (0,255,0); np[1] = (0,255,0); np.write()
+        # LED ON (arrival)
+        np[0] = (0, 255, 0)
+        np[1] = (0, 255, 0)
+        np.write()
         time.sleep(0.5)
 
-        np[0]=(255,0,0); np[1]=(255,0,0); np.write()
+        # Blink red
+        np[0] = (255, 0, 0)
+        np[1] = (255, 0, 0)
+        np.write()
         time.sleep(0.3)
         np.fill((0,0,0)); np.write()
         time.sleep(0.3)
@@ -151,120 +153,147 @@ while True:
             state = "TURN180"
             state_entry_time = time.ticks_ms()
 
+
     # =========================================================
-    #                       TURN 180° (returning)
+    #                       TURN 180
     # =========================================================
     elif state == "TURN180":
-
-        # You can tune each station's 180 turn as before
         if station_count == 0:
             m.drive(0, -math.radians(360))
-        elif station_count == 1:
+        if station_count == 1:
             m.drive(0, -math.radians(350))
-        else:
+        if station_count == 2:
             m.drive(0, -math.radians(360))
 
         if time.ticks_diff(time.ticks_ms(), state_entry_time) > 1800:
             m.stop()
-            station_count += 1       # <-- NOW we increment
+            station_count += 1
             phase = "RETURNING"
             state = "REFOLLOW"
             state_entry_time = time.ticks_ms()
 
+
     # =========================================================
-    #                       REFOLLOW (return trip)
+    #                       REFOLLOW
+    #           (Returning to start OR going next)
     # =========================================================
     elif state == "REFOLLOW":
 
-        # SPECIAL LOGIC: RETURNING FROM STATION 2
-        if station_count == 2:
+        if station_count == 2:   # second station
             m.stop()
 
-            # Straight out of station 2
-            m.drive(20,0)
-            time.sleep_ms(1400)
+            # -----------------------------------------
+            # 1) Go straight for X ms
+            # -----------------------------------------
+            m.drive(19, 0)
+            time.sleep_ms(1300)    # <-- adjust S2_STRAIGHT
             m.stop()
 
-            # Turn back to main line
-            m.drive(0, math.radians(200))
-            time.sleep_ms(500)
+            # -----------------------------------------
+            # 2) Turn left/right for Y ms
+            # -----------------------------------------
+            m.drive(0, -math.radians(195))       # <-- turn left (adjust if needed)
+            time.sleep_ms(500)     # <-- adjust S2_TURN
             m.stop()
 
-            # Forward to center line
-            m.drive(20,0)
-            time.sleep_ms(1997)
-            m.stop()
+            # -----------------------------------------
+            # 3) Go forward into station 2
+            # -----------------------------------------
+            m.drive(18, 0)
+            time.sleep_ms(900)    # <-- adjust S2_FORWARD
 
+            m.drive(0, -math.radians(150))
+            time.sleep_ms(499) 
+
+            m.drive(18,0)
+            time.sleep_ms(2600)
+
+            # We have REACHED the station → go to PAUSE
+            m.stop()
             state = "PAUSE2"
             state_entry_time = time.ticks_ms()
-            continue
+            continue   # IMPORTANT: skip the PD logic below
+            
+        else:    
+            error = lr.offset
+            if abs(error) > 8.0:
+                velocity1 = 12
+            elif abs(error) > 4.0:
+                velocity1 = 14
+            else:
+                velocity1 = 17
 
-        # Normal PD line following
-        error = lr.offset
-        velocity1 = 13 if abs(error) > 5 else 17
+            derivative = (error - last_offset) / dt_s if dt_s > 0 else 0
+            last_offset = error
+            angular_velocity = Kp * error + Kd * derivative
 
-        derivative = (error - last_offset) / dt_s if dt_s > 0 else 0
-        last_offset = error
-        angular_velocity = Kp * error + Kd * derivative
+            m.drive(velocity1, angular_velocity)
 
-        m.drive(velocity1, angular_velocity)
-
-        # Check if we finished return trip
+        # Use RETURN_TIMES
         if time.ticks_diff(time.ticks_ms(), state_entry_time) > RETURN_TIMES[station_count - 1]:
             m.stop()
-            state = "PAUSE2"
+
+            if phase == "RETURNING":
+                # back at start
+                if station_count < TOTAL_STATIONS:
+                    state = "PAUSE2"
+                else:
+                    state = "STOP"
             state_entry_time = time.ticks_ms()
 
+
     # =========================================================
-    #                   PAUSE2 (back at center)
+    #                       PAUSE2
+    #              (Back at starting point)
     # =========================================================
     elif state == "PAUSE2":
         m.stop()
 
-        np[0]=(0,255,0); np[1]=(0,255,0); np.write()
+        # LED ON (back home)
+        np[0] = (0, 255, 0)
+        np[1] = (0, 255, 0)
+        np.write()
         time.sleep(0.5)
 
-        np.fill((255,0,0)); np.write()
+        # blink red
+        np.fill((255, 0, 0))
+        np.write()
         time.sleep(0.3)
-        np.fill((0,0,0)); np.write()
+        np.fill((0,0,0))
+        np.write()
         time.sleep(0.3)
 
         if time.ticks_diff(time.ticks_ms(), state_entry_time) > 1500:
-
-            # If all stations done → STOP
-            if station_count >= TOTAL_STATIONS:
-                state = "STOP"
+            if station_count == 1:
+                phase = "GOING"
+                state = "CENTER"
             else:
-                # Go to navigation turn to face next station
-                state = "TURN_NAV"
-
+                phase = "GOING"
+                state = "TURN_LEFT"
             state_entry_time = time.ticks_ms()
 
+
     # =========================================================
-    #           TURN_NAV (navigate to next station)
+    #                      TURN LEFT
+    #          (Face the next station branch)
     # =========================================================
-    elif state == "TURN_NAV":
+    elif state == "TURN_LEFT":
+        m.drive(0, math.radians(120))
+        time.sleep_ms(100)
 
-        # Choose correct turn based on completed stations
-        direction, angle_deg = TURN_DIRECTIONS[station_count - 1]
-        duration_ms = angle_deg * TURN_TIME_PER_DEG
-
-        if direction == "left":
-            m.drive(0, TURN_SPEED)
-        else:
-            m.drive(0, -TURN_SPEED)
-
-        if time.ticks_diff(time.ticks_ms(), state_entry_time) >= duration_ms:
+        if time.ticks_diff(time.ticks_ms(), state_entry_time) > 1900:
             m.stop()
             phase = "GOING"
             state = "CENTER"
             state_entry_time = time.ticks_ms()
 
+
     # =========================================================
-    #                        STOP
+    #  STOP (All stations visited)
     # =========================================================
     elif state == "STOP":
         m.stop()
-        np.fill((255,0,0)); np.write()
+        np.fill((255, 0, 0))  # final red
+        np.write()
         while True:
             m.stop()
