@@ -6,7 +6,7 @@
 ---
 
 ## Robot Photo
-![Robot Photo](path/to/photo1.jpg)  
+![Robot Photo](RobotPhoto.jpg) 
 
 ---
 
